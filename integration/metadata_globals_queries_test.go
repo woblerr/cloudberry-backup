@@ -517,6 +517,13 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 			}
 			return currentRole
 		}
+		expectDefaultMembership := func(expected, actual backup.RoleMember) {
+			if testutils.IsCBDB3OrLater(connectionPool) {
+				enabled := true
+				expected.InheritOption, expected.SetOption = &enabled, &enabled
+			}
+			structmatcher.ExpectStructsToMatch(&expected, &actual)
+		}
 		BeforeEach(func() {
 			testhelper.AssertQueryRuns(connectionPool, `CREATE ROLE usergroup`)
 			testhelper.AssertQueryRuns(connectionPool, `CREATE ROLE testuser`)
@@ -533,7 +540,7 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 
 			for _, roleMember := range roleMembers {
 				if roleMember.Role == "usergroup" {
-					structmatcher.ExpectStructsToMatch(&expectedRoleMember, &roleMember)
+					expectDefaultMembership(expectedRoleMember, roleMember)
 					return
 				}
 			}
@@ -548,11 +555,24 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 
 			for _, roleMember := range roleMembers {
 				if roleMember.Role == "usergroup" && roleMember.Member == "testuser" {
-					structmatcher.ExpectStructsToMatch(&expectedRoleMember, &roleMember)
+					expectDefaultMembership(expectedRoleMember, roleMember)
 					return
 				}
 			}
 			Fail("Role 'testuser' is not a member of role 'usergroup'")
+		})
+		It("returns explicit membership options", func() {
+			if !testutils.IsCBDB3OrLater(connectionPool) {
+				Skip("Membership options require Cloudberry 3.x or later")
+			}
+			testhelper.AssertQueryRuns(connectionPool, "GRANT usergroup TO testuser WITH INHERIT FALSE, SET TRUE")
+			disabled, enabled := false, true
+			expected := backup.RoleMember{
+				Role: "usergroup", Member: "testuser", Grantor: implicitGrantor("testrole"),
+				InheritOption: &disabled, SetOption: &enabled,
+			}
+
+			Expect(backup.GetRoleMembers(connectionPool)).To(ContainElement(expected))
 		})
 		It("returns properly quoted roles in GRANT statement", func() {
 			testhelper.AssertQueryRuns(connectionPool, `CREATE ROLE "1testrole" SUPERUSER`)
@@ -570,7 +590,7 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 
 			for _, roleMember := range roleMembers {
 				if roleMember.Role == `"1usergroup"` {
-					structmatcher.ExpectStructsToMatch(&expectedRoleMember, &roleMember)
+					expectDefaultMembership(expectedRoleMember, roleMember)
 					return
 				}
 			}
@@ -607,7 +627,7 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 
 			for _, roleMember := range roleMembers {
 				if roleMember.Role == "usergroup" {
-					structmatcher.ExpectStructsToMatch(&expectedRoleMember, &roleMember)
+					expectDefaultMembership(expectedRoleMember, roleMember)
 					return
 				}
 			}

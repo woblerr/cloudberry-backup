@@ -805,6 +805,60 @@ var _ = Describe("backup and restore end to end tests", func() {
 				"--redirect-db", "restoredb",
 				"--with-globals")
 		})
+		It("restores role membership options with --with-globals", func() {
+			if useOldBackupVersion || !testutils.IsCBDB3OrLater(backupConn) {
+				Skip("Membership options require the current gpbackup and Cloudberry 3.x or later")
+			}
+			dropRoles := func() {
+				testhelper.AssertQueryRuns(backupConn, `
+DROP ROLE IF EXISTS e2e_membership_neither, e2e_membership_inherit, e2e_membership_set, e2e_membership_group;`)
+			}
+			DeferCleanup(dropRoles)
+			testhelper.AssertQueryRuns(backupConn, `
+CREATE ROLE e2e_membership_group;
+CREATE ROLE e2e_membership_neither INHERIT;
+CREATE ROLE e2e_membership_inherit NOINHERIT;
+CREATE ROLE e2e_membership_set INHERIT;
+GRANT e2e_membership_group TO e2e_membership_neither WITH INHERIT FALSE, SET FALSE;
+GRANT e2e_membership_group TO e2e_membership_inherit WITH ADMIN OPTION, INHERIT TRUE, SET FALSE;
+GRANT e2e_membership_group TO e2e_membership_set WITH INHERIT FALSE, SET TRUE;`)
+
+			type membership struct {
+				Member        string
+				Grantor       string
+				AdminOption   bool `db:"admin_option"`
+				InheritOption bool `db:"inherit_option"`
+				SetOption     bool `db:"set_option"`
+				CanInherit    bool `db:"can_inherit"`
+				CanSet        bool `db:"can_set"`
+			}
+			readMemberships := func(conn *dbconn.DBConn) []membership {
+				var memberships []membership
+				Expect(conn.Select(&memberships, `
+SELECT member.rolname AS member, grantor.rolname AS grantor,
+       m.admin_option, m.inherit_option, m.set_option,
+       pg_has_role(m.member, m.roleid, 'USAGE') AS can_inherit,
+       pg_has_role(m.member, m.roleid, 'SET') AS can_set
+FROM pg_auth_members m
+JOIN pg_roles member ON member.oid = m.member
+JOIN pg_roles grantor ON grantor.oid = m.grantor
+WHERE m.roleid = 'e2e_membership_group'::regrole;`)).To(Succeed())
+				return memberships
+			}
+			grantor := testutils.GetUserByID(backupConn, 10)
+			original := readMemberships(backupConn)
+			Expect(original).To(ConsistOf(
+				membership{Member: "e2e_membership_neither", Grantor: grantor},
+				membership{Member: "e2e_membership_inherit", Grantor: grantor, AdminOption: true, InheritOption: true, CanInherit: true},
+				membership{Member: "e2e_membership_set", Grantor: grantor, SetOption: true, CanSet: true},
+			))
+
+			output := gpbackup(gpbackupPath, backupHelperPath, "--backup-dir", backupDir)
+			dropRoles()
+			gprestore(gprestorePath, restoreHelperPath, getBackupTimestamp(string(output)),
+				"--backup-dir", backupDir, "--redirect-db", "restoredb", "--with-globals")
+			Expect(readMemberships(restoreConn)).To(ConsistOf(original))
+		})
 		It("runs gpbackup and gprestore with --with-globals and --create-db", func() {
 			skipIfOldBackupVersionBefore("1.8.2")
 			createGlobalObjects(backupConn)

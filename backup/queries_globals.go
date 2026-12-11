@@ -505,6 +505,9 @@ type RoleMember struct {
 	Member  string
 	Grantor string
 	IsAdmin bool
+	// These options are nil on servers that only store ADMIN OPTION.
+	InheritOption *bool `db:"inherit_option"`
+	SetOption     *bool `db:"set_option"`
 }
 
 func (rm RoleMember) GetMetadataEntry() (string, toc.MetadataEntry) {
@@ -520,12 +523,13 @@ func (rm RoleMember) GetMetadataEntry() (string, toc.MetadataEntry) {
 }
 
 func GetRoleMembers(connectionPool *dbconn.DBConn) []RoleMember {
-	var whereClause string
+	var whereClause, membershipColumns string
 
 	if (connectionPool.Version.IsGPDB() && connectionPool.Version.AtLeast("7")) || connectionPool.Version.IsCBDB() {
 		whereClause = fmt.Sprintf(`WHERE roleid >= %d`, FIRST_NORMAL_OBJECT_ID)
-	} else {
-		whereClause = ``
+	}
+	if connectionPool.Version.IsCBDB() && connectionPool.Version.SemVer.Major >= 3 {
+		membershipColumns = ", pga.inherit_option, pga.set_option"
 	}
 
 	query := fmt.Sprintf(`
@@ -534,10 +538,10 @@ func GetRoleMembers(connectionPool *dbconn.DBConn) []RoleMember {
 		CASE WHEN pg_get_userbyid(pga.grantor) like 'unknown (OID='||pga.grantor::regclass||')'
 		THEN '' ELSE quote_ident(pg_get_userbyid(pga.grantor))
 		END AS grantor,
-		admin_option AS isadmin
+		admin_option AS isadmin%s
 	FROM pg_auth_members pga
-	% s
-	ORDER BY roleid, member`, whereClause)
+	%s
+	ORDER BY roleid, member`, membershipColumns, whereClause)
 
 	results := make([]RoleMember, 0)
 	err := connectionPool.Select(&results, query)
