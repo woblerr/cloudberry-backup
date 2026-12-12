@@ -574,13 +574,15 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 
 			Expect(backup.GetRoleMembers(connectionPool)).To(ContainElement(expected))
 		})
-		It("includes grants of predefined roles and their ADMIN OPTION prerequisites", func() {
+		It("includes grants of predefined roles and changes to their membership options", func() {
 			if !testutils.IsCBDB3OrLater(connectionPool) {
 				Skip("Grants of predefined roles in backups require Cloudberry 3.x or later")
 			}
 			testhelper.AssertQueryRuns(connectionPool, "GRANT pg_monitor TO testuser WITH INHERIT FALSE, SET TRUE")
 			testhelper.AssertQueryRuns(connectionPool, "GRANT pg_read_all_settings TO pg_monitor WITH ADMIN OPTION")
 			defer testhelper.AssertQueryRuns(connectionPool, "REVOKE ADMIN OPTION FOR pg_read_all_settings FROM pg_monitor")
+			testhelper.AssertQueryRuns(connectionPool, "GRANT pg_stat_scan_tables TO pg_monitor WITH INHERIT FALSE")
+			defer testhelper.AssertQueryRuns(connectionPool, "GRANT pg_stat_scan_tables TO pg_monitor WITH INHERIT TRUE")
 
 			memberships := backup.GetRoleMembers(connectionPool)
 			disabled, enabled := false, true
@@ -591,9 +593,20 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 			Expect(memberships).To(ContainElement(Satisfy(func(grant backup.RoleMember) bool {
 				return grant.Role == "pg_read_all_settings" && grant.Member == "pg_monitor" && grant.IsAdmin
 			})))
+			Expect(memberships).To(ContainElement(backup.RoleMember{
+				Role: "pg_stat_scan_tables", Member: "pg_monitor", Grantor: implicitGrantor("testrole"),
+				InheritOption: &disabled, SetOption: &enabled,
+			}))
 			Expect(memberships).NotTo(ContainElement(Satisfy(func(grant backup.RoleMember) bool {
 				return grant.Role == "pg_read_all_stats" && grant.Member == "pg_monitor"
 			})))
+
+			testhelper.AssertQueryRuns(connectionPool, "GRANT pg_read_all_stats TO pg_monitor WITH SET FALSE")
+			defer testhelper.AssertQueryRuns(connectionPool, "GRANT pg_read_all_stats TO pg_monitor WITH SET TRUE")
+			Expect(backup.GetRoleMembers(connectionPool)).To(ContainElement(backup.RoleMember{
+				Role: "pg_read_all_stats", Member: "pg_monitor", Grantor: implicitGrantor("testrole"),
+				InheritOption: &enabled, SetOption: &disabled,
+			}))
 		})
 		It("returns properly quoted roles in GRANT statement", func() {
 			testhelper.AssertQueryRuns(connectionPool, `CREATE ROLE "1testrole" SUPERUSER`)

@@ -536,9 +536,9 @@ func GetRoleMembers(connectionPool *dbconn.DBConn) []RoleMember {
 	hasMembershipOptions := connectionPool.Version.IsCBDB() && connectionPool.Version.SemVer.Major >= 3
 
 	if hasMembershipOptions {
-		// Keep ADMIN OPTION grants between predefined roles as prerequisites
-		// for grants they delegate to other roles.
-		whereClause = `WHERE pga.admin_option
+		// The target already has initdb's predefined memberships. Preserve
+		// grants with different options so restore can replay those changes.
+		whereClause = `WHERE pga.admin_option OR NOT pga.inherit_option OR NOT pga.set_option
 		OR pg_get_userbyid(pga.roleid) !~ '^pg_'
 		OR pg_get_userbyid(pga.member) !~ '^pg_'`
 		membershipColumns = `, pga.inherit_option, pga.set_option,

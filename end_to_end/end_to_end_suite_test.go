@@ -809,6 +809,12 @@ var _ = Describe("backup and restore end to end tests", func() {
 			if useOldBackupVersion || !testutils.IsCBDB3OrLater(backupConn) {
 				Skip("Membership options require the current gpbackup and Cloudberry 3.x or later")
 			}
+			originalMonitorGrant := dbconn.MustSelectString(backupConn, `
+SELECT format('GRANT pg_read_all_settings TO pg_monitor WITH INHERIT %s, SET %s',
+              inherit_option::text, set_option::text) AS string
+FROM pg_auth_members
+WHERE roleid = 'pg_read_all_settings'::regrole AND member = 'pg_monitor'::regrole AND grantor = 10;`)
+			DeferCleanup(testhelper.AssertQueryRuns, backupConn, originalMonitorGrant)
 			dropRoles := func() {
 				testhelper.AssertQueryRuns(backupConn, `
 DROP ROLE IF EXISTS e2e_membership_neither, e2e_membership_inherit, e2e_membership_set, e2e_membership_z_delegate, e2e_membership_group;`)
@@ -825,7 +831,8 @@ GRANT e2e_membership_group TO e2e_membership_neither WITH INHERIT FALSE, SET FAL
 GRANT e2e_membership_group TO e2e_membership_inherit WITH ADMIN OPTION, INHERIT TRUE, SET FALSE;
 GRANT e2e_membership_group TO e2e_membership_set WITH INHERIT FALSE, SET TRUE;
 GRANT pg_monitor TO e2e_membership_z_delegate WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
-GRANT pg_monitor TO e2e_membership_neither WITH INHERIT TRUE, SET FALSE GRANTED BY e2e_membership_z_delegate;`)
+GRANT pg_monitor TO e2e_membership_neither WITH INHERIT TRUE, SET TRUE GRANTED BY e2e_membership_z_delegate;
+GRANT pg_read_all_settings TO pg_monitor WITH INHERIT FALSE, SET FALSE;`)
 
 			type membership struct {
 				Role          string
@@ -847,9 +854,16 @@ SELECT m.roleid::regrole::text AS role, member.rolname AS member, grantor.rolnam
 FROM pg_auth_members m
 JOIN pg_roles member ON member.oid = m.member
 JOIN pg_roles grantor ON grantor.oid = m.grantor
-WHERE m.roleid IN ('e2e_membership_group'::regrole, 'pg_monitor'::regrole)
-  AND member.rolname IN ('e2e_membership_neither', 'e2e_membership_inherit', 'e2e_membership_set', 'e2e_membership_z_delegate');`)).To(Succeed())
+WHERE (m.roleid IN ('e2e_membership_group'::regrole, 'pg_monitor'::regrole)
+       AND member.rolname IN ('e2e_membership_neither', 'e2e_membership_inherit', 'e2e_membership_set', 'e2e_membership_z_delegate'))
+   OR (m.roleid = 'pg_read_all_settings'::regrole AND m.member = 'pg_monitor'::regrole);`)).To(Succeed())
 				return memberships
+			}
+			settingsAccess := func(conn *dbconn.DBConn) string {
+				return dbconn.MustSelectString(conn, `
+SELECT concat_ws(',',
+                 pg_has_role('e2e_membership_neither', 'pg_read_all_settings', 'USAGE')::text,
+                 pg_has_role('e2e_membership_neither', 'pg_read_all_settings', 'SET')::text) AS string;`)
 			}
 			grantor := testutils.GetUserByID(backupConn, 10)
 			original := readMemberships(backupConn)
@@ -858,14 +872,18 @@ WHERE m.roleid IN ('e2e_membership_group'::regrole, 'pg_monitor'::regrole)
 				membership{Role: "e2e_membership_group", Member: "e2e_membership_inherit", Grantor: grantor, AdminOption: true, InheritOption: true, CanInherit: true},
 				membership{Role: "e2e_membership_group", Member: "e2e_membership_set", Grantor: grantor, SetOption: true, CanSet: true},
 				membership{Role: "e2e_membership_group", Member: "e2e_membership_z_delegate", Grantor: grantor, AdminOption: true},
-				membership{Role: "pg_monitor", Member: "e2e_membership_neither", Grantor: "e2e_membership_z_delegate", InheritOption: true, CanInherit: true},
+				membership{Role: "pg_monitor", Member: "e2e_membership_neither", Grantor: "e2e_membership_z_delegate", InheritOption: true, SetOption: true, CanInherit: true, CanSet: true},
 				membership{Role: "pg_monitor", Member: "e2e_membership_z_delegate", Grantor: grantor, AdminOption: true},
+				membership{Role: "pg_read_all_settings", Member: "pg_monitor", Grantor: grantor},
 			))
+			Expect(settingsAccess(backupConn)).To(Equal("false,false"))
 
 			output := gpbackup(gpbackupPath, backupHelperPath, "--backup-dir", backupDir)
+			testhelper.AssertQueryRuns(backupConn, "GRANT pg_read_all_settings TO pg_monitor WITH INHERIT TRUE, SET TRUE")
 			dropRoles()
 			gprestore(gprestorePath, restoreHelperPath, getBackupTimestamp(string(output)),
 				"--backup-dir", backupDir, "--redirect-db", "restoredb", "--with-globals")
+			Expect(settingsAccess(restoreConn)).To(Equal("false,false"))
 			Expect(readMemberships(restoreConn)).To(ConsistOf(original))
 		})
 		It("runs gpbackup and gprestore with --with-globals and --create-db", func() {
