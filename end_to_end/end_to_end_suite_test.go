@@ -805,13 +805,13 @@ var _ = Describe("backup and restore end to end tests", func() {
 				"--redirect-db", "restoredb",
 				"--with-globals")
 		})
-		It("restores role membership options with --with-globals", func() {
+		It("restores role membership options and delegated grants with --with-globals", func() {
 			if useOldBackupVersion || !testutils.IsCBDB3OrLater(backupConn) {
 				Skip("Membership options require the current gpbackup and Cloudberry 3.x or later")
 			}
 			dropRoles := func() {
 				testhelper.AssertQueryRuns(backupConn, `
-DROP ROLE IF EXISTS e2e_membership_neither, e2e_membership_inherit, e2e_membership_set, e2e_membership_group;`)
+DROP ROLE IF EXISTS e2e_membership_neither, e2e_membership_inherit, e2e_membership_set, e2e_membership_z_delegate, e2e_membership_group;`)
 			}
 			DeferCleanup(dropRoles)
 			testhelper.AssertQueryRuns(backupConn, `
@@ -819,7 +819,9 @@ CREATE ROLE e2e_membership_group;
 CREATE ROLE e2e_membership_neither INHERIT;
 CREATE ROLE e2e_membership_inherit NOINHERIT;
 CREATE ROLE e2e_membership_set INHERIT;
-GRANT e2e_membership_group TO e2e_membership_neither WITH INHERIT FALSE, SET FALSE;
+CREATE ROLE e2e_membership_z_delegate;
+GRANT e2e_membership_group TO e2e_membership_z_delegate WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
+GRANT e2e_membership_group TO e2e_membership_neither WITH INHERIT FALSE, SET FALSE GRANTED BY e2e_membership_z_delegate;
 GRANT e2e_membership_group TO e2e_membership_inherit WITH ADMIN OPTION, INHERIT TRUE, SET FALSE;
 GRANT e2e_membership_group TO e2e_membership_set WITH INHERIT FALSE, SET TRUE;`)
 
@@ -848,9 +850,10 @@ WHERE m.roleid = 'e2e_membership_group'::regrole;`)).To(Succeed())
 			grantor := testutils.GetUserByID(backupConn, 10)
 			original := readMemberships(backupConn)
 			Expect(original).To(ConsistOf(
-				membership{Member: "e2e_membership_neither", Grantor: grantor},
+				membership{Member: "e2e_membership_neither", Grantor: "e2e_membership_z_delegate"},
 				membership{Member: "e2e_membership_inherit", Grantor: grantor, AdminOption: true, InheritOption: true, CanInherit: true},
 				membership{Member: "e2e_membership_set", Grantor: grantor, SetOption: true, CanSet: true},
+				membership{Member: "e2e_membership_z_delegate", Grantor: grantor, AdminOption: true},
 			))
 
 			output := gpbackup(gpbackupPath, backupHelperPath, "--backup-dir", backupDir)

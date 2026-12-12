@@ -510,6 +510,15 @@ type RoleMember struct {
 	SetOption     *bool `db:"set_option"`
 }
 
+type roleMemberRow struct {
+	RoleMember
+	RoleOID    uint32 `db:"role_oid"`
+	MemberOID  uint32 `db:"member_oid"`
+	GrantorOID uint32 `db:"grantor_oid"`
+}
+
+const bootstrapSuperuserOID uint32 = 10
+
 func (rm RoleMember) GetMetadataEntry() (string, toc.MetadataEntry) {
 	return "global",
 		toc.MetadataEntry{
@@ -523,13 +532,16 @@ func (rm RoleMember) GetMetadataEntry() (string, toc.MetadataEntry) {
 }
 
 func GetRoleMembers(connectionPool *dbconn.DBConn) []RoleMember {
-	var whereClause, membershipColumns string
+	var whereClause, membershipColumns, grantorOrder string
+	hasMembershipOptions := connectionPool.Version.IsCBDB() && connectionPool.Version.SemVer.Major >= 3
 
 	if (connectionPool.Version.IsGPDB() && connectionPool.Version.AtLeast("7")) || connectionPool.Version.IsCBDB() {
 		whereClause = fmt.Sprintf(`WHERE roleid >= %d`, FIRST_NORMAL_OBJECT_ID)
 	}
-	if connectionPool.Version.IsCBDB() && connectionPool.Version.SemVer.Major >= 3 {
-		membershipColumns = ", pga.inherit_option, pga.set_option"
+	if hasMembershipOptions {
+		membershipColumns = `, pga.inherit_option, pga.set_option,
+		pga.roleid AS role_oid, pga.member AS member_oid, pga.grantor AS grantor_oid`
+		grantorOrder = ", pga.grantor"
 	}
 
 	query := fmt.Sprintf(`
@@ -541,12 +553,55 @@ func GetRoleMembers(connectionPool *dbconn.DBConn) []RoleMember {
 		admin_option AS isadmin%s
 	FROM pg_auth_members pga
 	%s
-	ORDER BY roleid, member`, membershipColumns, whereClause)
+	ORDER BY roleid, member%s`, membershipColumns, whereClause, grantorOrder)
+
+	if hasMembershipOptions {
+		var rows []roleMemberRow
+		gplog.FatalOnError(connectionPool.Select(&rows, query))
+		members, err := orderRoleMembers(rows)
+		gplog.FatalOnError(err)
+		return members
+	}
 
 	results := make([]RoleMember, 0)
 	err := connectionPool.Select(&results, query)
 	gplog.FatalOnError(err)
 	return results
+}
+
+// Cloudberry 3 requires the grantor to hold ADMIN OPTION on the role before
+// its grants can be replayed. The query groups memberships by role OID.
+func orderRoleMembers(rows []roleMemberRow) ([]RoleMember, error) {
+	members := make([]RoleMember, 0, len(rows))
+	for len(rows) > 0 {
+		end := 1
+		for end < len(rows) && rows[end].RoleOID == rows[0].RoleOID {
+			end++
+		}
+		pending := make(map[uint32][]roleMemberRow)
+		for _, row := range rows[:end] {
+			pending[row.GrantorOID] = append(pending[row.GrantorOID], row)
+		}
+		ready := pending[bootstrapSuperuserOID]
+		delete(pending, bootstrapSuperuserOID)
+		for i := 0; i < len(ready); i++ {
+			row := ready[i]
+			members = append(members, row.RoleMember)
+			if row.IsAdmin {
+				ready = append(ready, pending[row.MemberOID]...)
+				delete(pending, row.MemberOID)
+			}
+		}
+		if len(pending) > 0 {
+			for _, row := range rows[:end] {
+				if _, blocked := pending[row.GrantorOID]; blocked {
+					return nil, fmt.Errorf("could not order grants for role %s: grantor %s (OID %d) has no preceding ADMIN OPTION grant", row.Role, row.Grantor, row.GrantorOID)
+				}
+			}
+		}
+		rows = rows[end:]
+	}
+	return members, nil
 }
 
 type Tablespace struct {
