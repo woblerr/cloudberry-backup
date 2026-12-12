@@ -574,6 +574,27 @@ CREATEEXTTABLE (protocol='gphdfs', type='writable')`
 
 			Expect(backup.GetRoleMembers(connectionPool)).To(ContainElement(expected))
 		})
+		It("includes grants of predefined roles and their ADMIN OPTION prerequisites", func() {
+			if !testutils.IsCBDB3OrLater(connectionPool) {
+				Skip("Grants of predefined roles in backups require Cloudberry 3.x or later")
+			}
+			testhelper.AssertQueryRuns(connectionPool, "GRANT pg_monitor TO testuser WITH INHERIT FALSE, SET TRUE")
+			testhelper.AssertQueryRuns(connectionPool, "GRANT pg_read_all_settings TO pg_monitor WITH ADMIN OPTION")
+			defer testhelper.AssertQueryRuns(connectionPool, "REVOKE ADMIN OPTION FOR pg_read_all_settings FROM pg_monitor")
+
+			memberships := backup.GetRoleMembers(connectionPool)
+			disabled, enabled := false, true
+			Expect(memberships).To(ContainElement(backup.RoleMember{
+				Role: "pg_monitor", Member: "testuser", Grantor: implicitGrantor("testrole"),
+				InheritOption: &disabled, SetOption: &enabled,
+			}))
+			Expect(memberships).To(ContainElement(Satisfy(func(grant backup.RoleMember) bool {
+				return grant.Role == "pg_read_all_settings" && grant.Member == "pg_monitor" && grant.IsAdmin
+			})))
+			Expect(memberships).NotTo(ContainElement(Satisfy(func(grant backup.RoleMember) bool {
+				return grant.Role == "pg_read_all_stats" && grant.Member == "pg_monitor"
+			})))
+		})
 		It("returns properly quoted roles in GRANT statement", func() {
 			testhelper.AssertQueryRuns(connectionPool, `CREATE ROLE "1testrole" SUPERUSER`)
 			defer testhelper.AssertQueryRuns(connectionPool, `DROP ROLE "1testrole"`)

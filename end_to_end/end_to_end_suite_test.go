@@ -823,9 +823,12 @@ CREATE ROLE e2e_membership_z_delegate;
 GRANT e2e_membership_group TO e2e_membership_z_delegate WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
 GRANT e2e_membership_group TO e2e_membership_neither WITH INHERIT FALSE, SET FALSE GRANTED BY e2e_membership_z_delegate;
 GRANT e2e_membership_group TO e2e_membership_inherit WITH ADMIN OPTION, INHERIT TRUE, SET FALSE;
-GRANT e2e_membership_group TO e2e_membership_set WITH INHERIT FALSE, SET TRUE;`)
+GRANT e2e_membership_group TO e2e_membership_set WITH INHERIT FALSE, SET TRUE;
+GRANT pg_monitor TO e2e_membership_z_delegate WITH ADMIN OPTION, INHERIT FALSE, SET FALSE;
+GRANT pg_monitor TO e2e_membership_neither WITH INHERIT TRUE, SET FALSE GRANTED BY e2e_membership_z_delegate;`)
 
 			type membership struct {
+				Role          string
 				Member        string
 				Grantor       string
 				AdminOption   bool `db:"admin_option"`
@@ -837,23 +840,26 @@ GRANT e2e_membership_group TO e2e_membership_set WITH INHERIT FALSE, SET TRUE;`)
 			readMemberships := func(conn *dbconn.DBConn) []membership {
 				var memberships []membership
 				Expect(conn.Select(&memberships, `
-SELECT member.rolname AS member, grantor.rolname AS grantor,
+SELECT m.roleid::regrole::text AS role, member.rolname AS member, grantor.rolname AS grantor,
        m.admin_option, m.inherit_option, m.set_option,
        pg_has_role(m.member, m.roleid, 'USAGE') AS can_inherit,
        pg_has_role(m.member, m.roleid, 'SET') AS can_set
 FROM pg_auth_members m
 JOIN pg_roles member ON member.oid = m.member
 JOIN pg_roles grantor ON grantor.oid = m.grantor
-WHERE m.roleid = 'e2e_membership_group'::regrole;`)).To(Succeed())
+WHERE m.roleid IN ('e2e_membership_group'::regrole, 'pg_monitor'::regrole)
+  AND member.rolname IN ('e2e_membership_neither', 'e2e_membership_inherit', 'e2e_membership_set', 'e2e_membership_z_delegate');`)).To(Succeed())
 				return memberships
 			}
 			grantor := testutils.GetUserByID(backupConn, 10)
 			original := readMemberships(backupConn)
 			Expect(original).To(ConsistOf(
-				membership{Member: "e2e_membership_neither", Grantor: "e2e_membership_z_delegate"},
-				membership{Member: "e2e_membership_inherit", Grantor: grantor, AdminOption: true, InheritOption: true, CanInherit: true},
-				membership{Member: "e2e_membership_set", Grantor: grantor, SetOption: true, CanSet: true},
-				membership{Member: "e2e_membership_z_delegate", Grantor: grantor, AdminOption: true},
+				membership{Role: "e2e_membership_group", Member: "e2e_membership_neither", Grantor: "e2e_membership_z_delegate"},
+				membership{Role: "e2e_membership_group", Member: "e2e_membership_inherit", Grantor: grantor, AdminOption: true, InheritOption: true, CanInherit: true},
+				membership{Role: "e2e_membership_group", Member: "e2e_membership_set", Grantor: grantor, SetOption: true, CanSet: true},
+				membership{Role: "e2e_membership_group", Member: "e2e_membership_z_delegate", Grantor: grantor, AdminOption: true},
+				membership{Role: "pg_monitor", Member: "e2e_membership_neither", Grantor: "e2e_membership_z_delegate", InheritOption: true, CanInherit: true},
+				membership{Role: "pg_monitor", Member: "e2e_membership_z_delegate", Grantor: grantor, AdminOption: true},
 			))
 
 			output := gpbackup(gpbackupPath, backupHelperPath, "--backup-dir", backupDir)

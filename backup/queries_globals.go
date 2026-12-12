@@ -535,13 +535,17 @@ func GetRoleMembers(connectionPool *dbconn.DBConn) []RoleMember {
 	var whereClause, membershipColumns, grantorOrder string
 	hasMembershipOptions := connectionPool.Version.IsCBDB() && connectionPool.Version.SemVer.Major >= 3
 
-	if (connectionPool.Version.IsGPDB() && connectionPool.Version.AtLeast("7")) || connectionPool.Version.IsCBDB() {
-		whereClause = fmt.Sprintf(`WHERE roleid >= %d`, FIRST_NORMAL_OBJECT_ID)
-	}
 	if hasMembershipOptions {
+		// Keep ADMIN OPTION grants between predefined roles as prerequisites
+		// for grants they delegate to other roles.
+		whereClause = `WHERE pga.admin_option
+		OR pg_get_userbyid(pga.roleid) !~ '^pg_'
+		OR pg_get_userbyid(pga.member) !~ '^pg_'`
 		membershipColumns = `, pga.inherit_option, pga.set_option,
 		pga.roleid AS role_oid, pga.member AS member_oid, pga.grantor AS grantor_oid`
 		grantorOrder = ", pga.grantor"
+	} else if (connectionPool.Version.IsGPDB() && connectionPool.Version.AtLeast("7")) || connectionPool.Version.IsCBDB() {
+		whereClause = fmt.Sprintf(`WHERE roleid >= %d`, FIRST_NORMAL_OBJECT_ID)
 	}
 
 	query := fmt.Sprintf(`
